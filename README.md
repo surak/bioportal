@@ -148,6 +148,13 @@ depends on whether the job named a deadline:
   deliberately *not* auto-failed: with no deadline we can't know the
   computation died.
 
+The flag is raised once and then stands: it is the state of the job, not a
+heartbeat, and a poll succeeding is no evidence against a run that has been
+going for days. If a flagged job later looks alive again (an operator
+restarted it, say), one `resumed` event records that and the flag clears.
+Writing an event per sweep used to accumulate tens of thousands of identical
+rows on a single stuck job; a test now holds it to one.
+
 **Model-specific traps**, encoded in the forms:
 
 - Proteina-Complexa's `target_input` is **required**; the adapter's `A1-76`
