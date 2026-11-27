@@ -154,12 +154,15 @@ class Command(BaseCommand):
                 job.submitted_at = job.submitted_at or timezone.now()
                 changed.append("submitted_at")
 
-            # A good answer clears any accumulated connection trouble.
-            if job.consecutive_poll_errors or job.last_poll_error or job.stale_since:
+            # A good answer clears accumulated connection trouble. It does not
+            # clear stale_since: that flag means "running far longer than it
+            # should", and a poll succeeding is no evidence against it. Clearing
+            # it here hid the warning for a poll and re-raised it on the next
+            # one, which both flickered the notice and wrote an event each time.
+            if job.consecutive_poll_errors or job.last_poll_error:
                 job.consecutive_poll_errors = 0
                 job.last_poll_error = ""
-                job.stale_since = None
-                changed += ["consecutive_poll_errors", "last_poll_error", "stale_since"]
+                changed += ["consecutive_poll_errors", "last_poll_error"]
 
             job.poll_after = self._next_poll(job, remote)
             changed.append("poll_after")
@@ -321,42 +324,74 @@ class Command(BaseCommand):
         """A hard worker failure can leave a job 'running' forever.
 
         There is no lease-based recovery upstream and no per-job liveness API,
-        so for a job with no declared deadline the most we can honestly do is
-        flag it for operations.
+        so a job with no declared deadline that stays 'running' is flagged for
+        operations rather than failed: without a deadline, a lost worker cannot
+        be distinguished from a slow job.
 
         A job that declared its own walltime is a different case. The scheduler
         stops such a job at that walltime, so `running` well past it is not a
         slow computation, it is a job whose terminal update was lost (a
         cancelled allocation leaves its status file behind; see the worker's
-        finalizer). Waiting STALE_RUNNING_SECONDS in that case would show the
-        user a job that can never finish, so this one is failed with the reason.
+        finalizer). Showing that to the owner indefinitely would be a lie, so
+        this one is failed with the reason.
+
+        Runs over every RUNNING row, including flagged ones, because a flagged
+        job is exactly the one that may now have crossed its deadline.
         """
         now = timezone.now()
-        # Both thresholds are per job (the walltime is a request parameter), so
-        # this cannot be one queryset filter. Running rows are few at any time.
-        for job in Job.objects.filter(status=Status.RUNNING, stale_since__isnull=True):
-            # started_at should be set for a running job; fall back to
-            # created_at rather than skipping it, so a row that somehow lost it
-            # is still eventually surfaced instead of sitting running forever.
+        for job in Job.objects.filter(status=Status.RUNNING):
+            verdict, threshold = self._runtime_verdict(job)
             since = job.started_at or job.created_at
-            overdue = self._overdue_seconds(job)
-            if overdue is not None:
-                if since < now - dt.timedelta(seconds=overdue):
-                    self._fail_overdue(job, overdue)
+            past = since < now - dt.timedelta(seconds=threshold)
+            # started_at can be missing on a row that never got a clean start;
+            # fall back to created_at so it is surfaced rather than skipped.
+            if not past:
+                # A flagged job that turns out to be alive again should say so
+                # once, not keep its warning up forever.
+                if job.stale_since:
+                    self._clear_stale(job)
                 continue
-            if since >= now - dt.timedelta(seconds=settings.STALE_RUNNING_SECONDS):
+            if verdict == "fail":
+                self._fail_overdue(job, threshold)
+                continue
+            if job.stale_since:
+                # Already flagged and still stale: the notice stands. Creating
+                # another event per poll filled this table with 73k identical
+                # rows before it was fixed.
                 continue
             Job.objects.filter(pk=job.pk).update(stale_since=now)
             JobEvent.objects.create(
                 job=job,
                 kind="stale",
-                detail=f"still running after {settings.STALE_RUNNING_SECONDS}s",
+                detail=f"still running after {threshold}s",
                 actor=Actor.RECONCILER,
             )
             log.error(
                 "job %s (remote %s) has been running for over %ds - escalate to operations",
-                job.pk, job.remote_job_id, settings.STALE_RUNNING_SECONDS,
+                job.pk, job.remote_job_id, threshold,
             )
+
+    def _clear_stale(self, job: Job) -> None:
+        Job.objects.filter(pk=job.pk).update(stale_since=None)
+        JobEvent.objects.create(
+            job=job,
+            kind="resumed",
+            detail="reporting progress again; stale flag cleared",
+            actor=Actor.RECONCILER,
+        )
+
+    @staticmethod
+    def _runtime_verdict(job: Job) -> tuple[str, int]:
+        """How long this job may run, and what to do once it passes that.
+
+        A job that declared a walltime is failed at that walltime plus a margin
+        for results still being written back. Everything else is only flagged
+        after STALE_RUNNING_SECONDS.
+        """
+        overdue = Command._overdue_seconds(job)
+        if overdue is not None:
+            return "fail", overdue
+        return "flag", settings.STALE_RUNNING_SECONDS
 
     @staticmethod
     def _overdue_seconds(job: Job) -> int | None:

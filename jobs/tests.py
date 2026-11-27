@@ -517,6 +517,96 @@ class ReconcileTests(Base):
         self.assertEqual(job.status, Status.RUNNING)
         self.assertTrue(JobEvent.objects.filter(job=job, kind="stale").exists())
 
+    def test_a_stale_job_is_flagged_once_not_once_per_sweep(self):
+        """The sweep runs every few seconds; the notice is not a heartbeat.
+
+        Before this was fixed the flag was cleared by the next good poll and
+        re-raised by the next sweep, which wrote ~8.5k identical events a day
+        for a single stuck job.
+        """
+        import datetime as dt
+
+        from django.utils import timezone
+
+        job = self.make_job(
+            status=Status.RUNNING,
+            started_at=timezone.now() - dt.timedelta(days=5),
+        )
+        for _ in range(5):
+            Command().flag_stale()
+        self.assertEqual(JobEvent.objects.filter(job=job, kind="stale").count(), 1)
+        job.refresh_from_db()
+        self.assertIsNotNone(job.stale_since)
+
+    def test_the_stale_flag_survives_a_successful_poll(self):
+        """A poll succeeding says nothing about the job still running.
+
+        _apply used to clear stale_since along with the poll-error counters,
+        which hid the warning for one poll and re-raised it on the next.
+        """
+        import datetime as dt
+
+        from django.utils import timezone
+
+        job = self.make_job(
+            status=Status.RUNNING,
+            started_at=timezone.now() - dt.timedelta(days=5),
+            remote_job_id="abc123",
+        )
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertIsNotNone(job.stale_since)
+
+        # A healthy answer from the service, job still running.
+        Command()._apply(job, {"id": "abc123", "status": Status.RUNNING})
+        job.refresh_from_db()
+        self.assertIsNotNone(job.stale_since)
+
+    def test_a_job_that_recovers_is_cleared_once(self):
+        """A flagged job that comes back to life should say so, once."""
+        import datetime as dt
+
+        from django.utils import timezone
+
+        job = self.make_job(
+            status=Status.RUNNING,
+            started_at=timezone.now() - dt.timedelta(days=5),
+        )
+        Command().flag_stale()
+        # Started recently after all - e.g. restarted by an operator.
+        Job.objects.filter(pk=job.pk).update(started_at=timezone.now())
+        for _ in range(3):
+            Command().flag_stale()
+        job.refresh_from_db()
+        self.assertIsNone(job.stale_since)
+        self.assertEqual(JobEvent.objects.filter(job=job, kind="resumed").count(), 1)
+
+    def test_a_job_that_crosses_its_walltime_later_is_still_failed(self):
+        """Sweeping only unflagged rows would leave the deadline unfired.
+
+        A job can be inside its allowance now and past it a sweep later, so the
+        sweep has to look at rows it has already seen.
+        """
+        import datetime as dt
+
+        from django.conf import settings
+
+        job = self._overdue_job(ago=dt.timedelta(minutes=5))
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.RUNNING)
+
+        from django.utils import timezone
+
+        past = 3600 + settings.OVERDUE_RUNNING_MARGIN_SECONDS + 60
+        Job.objects.filter(pk=job.pk).update(
+            started_at=timezone.now() - dt.timedelta(seconds=past)
+        )
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.FAILED)
+        self.assertTrue(JobEvent.objects.filter(job=job, kind="overdue").exists())
+
     def _overdue_job(self, **over):
         import datetime as dt
 

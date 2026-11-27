@@ -11,6 +11,11 @@ class JobEventInline(admin.TabularInline):
     # The reconciler writes most events, so filtering by actor is how an
     # operator tells an agent's own initiative from the owner's action.
     fields = ("at", "actor", "kind", "detail")
+    # A stuck job used to write one stale event per sweep (73k on a single
+    # job before that was fixed). Keep the newest visible and the rest one
+    # click away, so opening a job stays fast whatever the history holds.
+    max_num = 50
+    verbose_name_plural = "latest events (older ones are on the JobEvent list)"
 
 
 @admin.register(Job)
