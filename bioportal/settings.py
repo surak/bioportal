@@ -186,8 +186,13 @@ ARTIFACT_RETENTION_SECONDS = int(_env("ARTIFACT_RETENTION_SECONDS", "172800"))
 MAX_ARTIFACT_BYTES = int(_env("MAX_ARTIFACT_BYTES", str(2_000_000_000)))
 
 # A job still "running" after this long has probably lost its worker: there is
-# no lease-based recovery upstream, so we flag it for operations.
-STALE_RUNNING_SECONDS = int(_env("STALE_RUNNING_SECONDS", str(30 * 3600)))
+# no lease-based recovery upstream, so we flag it for operations. Only BindCraft
+# declares a walltime, so for the others this is the only signal there is, and
+# nothing else bounds them: a job that keeps running is invisible until this
+# fires. It only ever raises a flag, never fails a job, so flagging early costs
+# an operator a glance while flagging late costs the owner a day of waiting on
+# a worker that is already gone.
+STALE_RUNNING_SECONDS = int(_env("STALE_RUNNING_SECONDS", str(10 * 3600)))
 
 # A job that declared its own walltime has a deadline the scheduler enforces, so
 # `running` well past that deadline means its terminal update was lost rather

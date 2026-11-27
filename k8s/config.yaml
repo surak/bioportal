@@ -21,7 +21,11 @@ data:
   # Per-user fairness. The whole molecular service accepts ~100 queued jobs
   # across all users, so raise this deliberately.
   MAX_ACTIVE_JOBS_PER_USER: "5"
-  STALE_RUNNING_SECONDS: "108000"
+  # Flagged, never failed: this only raises the admin's Trouble column. Four of
+  # the five specs declare no walltime, so this is the only signal a job that
+  # lost its worker ever produces. 10 h, down from 30 h - flagging early costs
+  # an operator a glance, flagging late costs the owner a day.
+  STALE_RUNNING_SECONDS: "36000"
   # Grace past a job's own declared walltime before it is failed.
   OVERDUE_RUNNING_MARGIN_SECONDS: "7200"
 

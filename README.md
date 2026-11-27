@@ -143,7 +143,7 @@ depends on whether the job named a deadline:
   a cancelled allocation is the usual cause. The error text says so, and an
   `overdue` event records it.
 - A job with no walltime (the specs other than BindCraft) is flagged after
-  `STALE_RUNNING_SECONDS` (default 30 h), surfaced in the admin "Trouble"
+  `STALE_RUNNING_SECONDS` (default 10 h), surfaced in the admin "Trouble"
   column, with the user told to contact operations quoting the job ID. It is
   deliberately *not* auto-failed: with no deadline we can't know the
   computation died.
