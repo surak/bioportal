@@ -177,6 +177,12 @@ class Command(BaseCommand):
                     actor=Actor.RECONCILER,
                 )
 
+            # A job that finishes after being flagged has answered the
+            # question the flag raised, so it must not keep showing as
+            # trouble. Done after the save so the status above is final.
+            if job.is_terminal and job.stale_since:
+                self._clear_stale(job, "finished after being flagged stale")
+
     def _next_poll(self, job: Job, remote: dict) -> dt.datetime | None:
         if job.is_terminal:
             return None
@@ -371,12 +377,12 @@ class Command(BaseCommand):
                 job.pk, job.remote_job_id, threshold,
             )
 
-    def _clear_stale(self, job: Job) -> None:
+    def _clear_stale(self, job: Job, detail: str = "") -> None:
         Job.objects.filter(pk=job.pk).update(stale_since=None)
         JobEvent.objects.create(
             job=job,
             kind="resumed",
-            detail="reporting progress again; stale flag cleared",
+            detail=detail or "reporting progress again; stale flag cleared",
             actor=Actor.RECONCILER,
         )
 

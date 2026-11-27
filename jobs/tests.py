@@ -607,6 +607,28 @@ class ReconcileTests(Base):
         self.assertEqual(job.status, Status.FAILED)
         self.assertTrue(JobEvent.objects.filter(job=job, kind="overdue").exists())
 
+    def test_a_flagged_job_that_finishes_stops_showing_as_trouble(self):
+        import datetime as dt
+
+        from django.utils import timezone
+
+        job = self.make_job(
+            status=Status.RUNNING,
+            started_at=timezone.now() - dt.timedelta(days=5),
+            remote_job_id="abc123",
+        )
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertIsNotNone(job.stale_since)
+
+        Command()._apply(job, {"id": "abc123", "status": Status.COMPLETED})
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.COMPLETED)
+        self.assertIsNone(job.stale_since)
+        finished = JobEvent.objects.filter(job=job, kind="resumed")
+        self.assertEqual(finished.count(), 1)
+        self.assertIn("finished", finished[0].detail)
+
     def _overdue_job(self, **over):
         import datetime as dt
 
