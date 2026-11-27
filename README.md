@@ -134,10 +134,19 @@ creeps in. Queue position is labelled as order, not a start guarantee.
 complete. The UI says that rather than implying the job stopped.
 
 **Stale running jobs.** There's no lease-based recovery and no per-job liveness
-API upstream, so a lost worker leaves a job `running` forever. After
-`STALE_RUNNING_SECONDS` (default 30 h) the job is flagged, surfaced in the admin
-"Trouble" column, and the user is told to contact operations with the job ID.
-It is deliberately *not* auto-failed — we can't know the computation died.
+API upstream, so a lost worker leaves a job `running` forever. How we treat that
+depends on whether the job named a deadline:
+
+- A job that declared its own walltime is *failed* once `started_at` passes that
+  walltime plus `OVERDUE_RUNNING_MARGIN_SECONDS` (default 2 h). The scheduler
+  stops a job at its walltime, so past that point the terminal update was lost —
+  a cancelled allocation is the usual cause. The error text says so, and an
+  `overdue` event records it.
+- A job with no walltime (the specs other than BindCraft) is flagged after
+  `STALE_RUNNING_SECONDS` (default 30 h), surfaced in the admin "Trouble"
+  column, with the user told to contact operations quoting the job ID. It is
+  deliberately *not* auto-failed: with no deadline we can't know the
+  computation died.
 
 **Model-specific traps**, encoded in the forms:
 

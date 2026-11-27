@@ -321,14 +321,32 @@ class Command(BaseCommand):
         """A hard worker failure can leave a job 'running' forever.
 
         There is no lease-based recovery upstream and no per-job liveness API,
-        so the most we can honestly do is flag it for operations.
+        so for a job with no declared deadline the most we can honestly do is
+        flag it for operations.
+
+        A job that declared its own walltime is a different case. The scheduler
+        stops such a job at that walltime, so `running` well past it is not a
+        slow computation, it is a job whose terminal update was lost (a
+        cancelled allocation leaves its status file behind; see the worker's
+        finalizer). Waiting STALE_RUNNING_SECONDS in that case would show the
+        user a job that can never finish, so this one is failed with the reason.
         """
-        cutoff = timezone.now() - dt.timedelta(seconds=settings.STALE_RUNNING_SECONDS)
-        stale = Job.objects.filter(
-            status=Status.RUNNING, started_at__lt=cutoff, stale_since__isnull=True
-        )
-        for job in stale:
-            Job.objects.filter(pk=job.pk).update(stale_since=timezone.now())
+        now = timezone.now()
+        # Both thresholds are per job (the walltime is a request parameter), so
+        # this cannot be one queryset filter. Running rows are few at any time.
+        for job in Job.objects.filter(status=Status.RUNNING, stale_since__isnull=True):
+            # started_at should be set for a running job; fall back to
+            # created_at rather than skipping it, so a row that somehow lost it
+            # is still eventually surfaced instead of sitting running forever.
+            since = job.started_at or job.created_at
+            overdue = self._overdue_seconds(job)
+            if overdue is not None:
+                if since < now - dt.timedelta(seconds=overdue):
+                    self._fail_overdue(job, overdue)
+                continue
+            if since >= now - dt.timedelta(seconds=settings.STALE_RUNNING_SECONDS):
+                continue
+            Job.objects.filter(pk=job.pk).update(stale_since=now)
             JobEvent.objects.create(
                 job=job,
                 kind="stale",
@@ -339,3 +357,41 @@ class Command(BaseCommand):
                 "job %s (remote %s) has been running for over %ds - escalate to operations",
                 job.pk, job.remote_job_id, settings.STALE_RUNNING_SECONDS,
             )
+
+    @staticmethod
+    def _overdue_seconds(job: Job) -> int | None:
+        """When this job must be over, if it declared a walltime.
+
+        The margin covers the queue-free part of the run plus the shim writing
+        results back: `started_at` is when the worker picked the job up, so it
+        lags the scheduler's own clock, and a job that finished right at its
+        walltime still needs a moment to report.
+        """
+        walltime = (job.parameters or {}).get("walltime_seconds")
+        if not isinstance(walltime, int) or walltime <= 0:
+            return None
+        return walltime + settings.OVERDUE_RUNNING_MARGIN_SECONDS
+
+    def _fail_overdue(self, job: Job, overdue: int) -> None:
+        declared = overdue - settings.OVERDUE_RUNNING_MARGIN_SECONDS
+        detail = (
+            f"This job was set to run for at most {declared // 3600} h, but it stopped "
+            "reporting progress without finishing. The scheduler ends a job at its "
+            "time limit, so it most likely hit that limit or its allocation was "
+            "reclaimed; either way no result came back. Re-submitting is safe - it "
+            f"starts a fresh run. If you need the partial output, quote job "
+            f"{job.remote_job_id} to the service operators."
+        )
+        Job.objects.filter(pk=job.pk).update(
+            status=Status.FAILED,
+            error=detail,
+            finished_at=job.finished_at or timezone.now(),
+            poll_after=None,
+        )
+        JobEvent.objects.create(
+            job=job, kind="overdue", detail=detail, actor=Actor.RECONCILER
+        )
+        log.error(
+            "job %s (remote %s) was still running after %ds, past its declared walltime - failed",
+            job.pk, job.remote_job_id, overdue,
+        )

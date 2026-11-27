@@ -22,6 +22,8 @@ data:
   # across all users, so raise this deliberately.
   MAX_ACTIVE_JOBS_PER_USER: "5"
   STALE_RUNNING_SECONDS: "108000"
+  # Grace past a job's own declared walltime before it is failed.
+  OVERDUE_RUNNING_MARGIN_SECONDS: "7200"
 
   # BindCraft runs one design on one GPU and cannot split across cards, so the
   # target plus the binder has to fit in one. Upstream gives ~550 residues on a

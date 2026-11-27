@@ -189,6 +189,15 @@ MAX_ARTIFACT_BYTES = int(_env("MAX_ARTIFACT_BYTES", str(2_000_000_000)))
 # no lease-based recovery upstream, so we flag it for operations.
 STALE_RUNNING_SECONDS = int(_env("STALE_RUNNING_SECONDS", str(30 * 3600)))
 
+# A job that declared its own walltime has a deadline the scheduler enforces, so
+# `running` well past that deadline means its terminal update was lost rather
+# than that the computation is slow. This margin, added to the job's own
+# walltime, allows for the results still being written back. Keep it small: the
+# user is waiting on a job that has already stopped computing.
+OVERDUE_RUNNING_MARGIN_SECONDS = int(
+    _env("OVERDUE_RUNNING_MARGIN_SECONDS", str(2 * 3600))
+)
+
 # --- Email ----------------------------------------------------------------
 EMAIL_BACKEND = _env(
     "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"

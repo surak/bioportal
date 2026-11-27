@@ -135,11 +135,23 @@
 <tr>
   <td data-label="Sign">The <em>Trouble</em> column is non-empty</td>
   <td data-label="What it actually means">A job has been <em>running</em> past
-      <code>STALE_RUNNING_SECONDS</code>, or we cannot reach the service
-      about it. Neither proves the computation died — there is no lease or
-      liveness API upstream.</td>
+      <code>STALE_RUNNING_SECONDS</code> without ever declaring a runtime
+      limit, or we cannot reach the service about it. Neither proves the
+      computation died — there is no lease or liveness API upstream.</td>
   <td data-label="Do">Contact the user with the job ID. Do not re-run for them: a second run
       costs them GPU time and may duplicate a job that later completes.</td>
+</tr>
+<tr>
+  <td data-label="Sign">A job is <em>failed</em> with "declared a walltime of…"</td>
+  <td data-label="What it actually means">The job named its own walltime and the
+      reconciler saw it still <em>running</em> past that plus
+      <code>OVERDUE_RUNNING_MARGIN_SECONDS</code>. The scheduler stops a job at
+      its walltime, so the terminal update was lost — a cancelled allocation is
+      the usual cause, and the worker's finalizer should now prevent it.</td>
+  <td data-label="Do">Look up the allocation in the Slurm accounting log to see
+      how it ended (a <code>CANCELLED</code> with no worker-written status
+      points at the allocation being recycled). Check whether designs were left
+      in the job's <code>outputs/</code> before telling the user to resubmit.</td>
 </tr>
 <tr>
   <td data-label="Sign">Users report failed submissions, several at once</td>

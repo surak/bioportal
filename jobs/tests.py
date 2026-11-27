@@ -517,6 +517,83 @@ class ReconcileTests(Base):
         self.assertEqual(job.status, Status.RUNNING)
         self.assertTrue(JobEvent.objects.filter(job=job, kind="stale").exists())
 
+    def _overdue_job(self, **over):
+        import datetime as dt
+
+        from django.utils import timezone
+
+        params = {"target_pdb": ">t\nMSEQ\n", "chains": "A", "samples": 1,
+                  "walltime_seconds": 3600}
+        params.update(over.pop("parameters", {}))
+        return self.make_job(
+            model_slug="bindcraft",
+            parameters=params,
+            status=Status.RUNNING,
+            **({"started_at": timezone.now() - over.pop("ago", dt.timedelta(hours=5))}
+               if "started_at" not in over else {}),
+            **over,
+        )
+
+    def test_job_past_its_own_walltime_is_failed_not_just_flagged(self):
+        """A cancelled allocation leaves status 'running' - do not show it forever.
+
+        The scheduler stops a job at its declared walltime, so a job still
+        'running' well past that is one whose terminal update was lost, not one
+        that is still computing. Flagging it for operators would leave the owner
+        waiting on a job that can never finish.
+        """
+        job = self._overdue_job()
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.FAILED)
+        self.assertIn("at most 1 h", job.error)
+        self.assertIsNotNone(job.finished_at)
+        self.assertIsNone(job.stale_since)
+        self.assertTrue(JobEvent.objects.filter(job=job, kind="overdue").exists())
+
+    def test_job_inside_its_walltime_is_left_alone(self):
+        import datetime as dt
+
+        job = self._overdue_job(ago=dt.timedelta(minutes=5))
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.RUNNING)
+        self.assertIsNone(job.stale_since)
+        self.assertFalse(JobEvent.objects.filter(job=job).exists())
+
+    def test_walltime_job_gets_the_margin_before_being_failed(self):
+        """Results still being written back must not be called a failure."""
+        import datetime as dt
+
+        from django.conf import settings
+
+        margin = settings.OVERDUE_RUNNING_MARGIN_SECONDS
+        job = self._overdue_job(ago=dt.timedelta(seconds=3600 + margin - 60))
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.RUNNING)
+
+        job = self._overdue_job(ago=dt.timedelta(seconds=3600 + margin + 60))
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.FAILED)
+
+    def test_job_without_started_at_does_not_crash_the_sweep(self):
+        job = self._overdue_job(started_at=None)
+        Command().flag_stale()  # must not raise
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.RUNNING)
+
+    def test_job_without_a_walltime_is_still_only_flagged(self):
+        """Specs that declare no walltime keep the cautious behaviour."""
+        import datetime as dt
+
+        job = self._overdue_job(parameters={"walltime_seconds": None}, ago=dt.timedelta(days=5))
+        Command().flag_stale()
+        job.refresh_from_db()
+        self.assertEqual(job.status, Status.RUNNING)
+        self.assertIsNotNone(job.stale_since)
+
     def test_notification_is_sent_exactly_once(self):
         job = self.make_job(status=Status.COMPLETED, artifact_state=ArtifactState.STORED)
         notify.send_pending()
